@@ -1,6 +1,6 @@
 import { PROVIDER_META, type ExtensionPrefs, type QuotaWindow } from "../types";
 import { runCli } from "../utils/credentials";
-import { makePercentWindow } from "../utils/format";
+import { makePercentWindow, safeIsoFromUnknown } from "../utils/format";
 import type { FetchResult } from "./claude";
 
 const ANSI_REGEX = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[a-zA-Z]`, "g");
@@ -9,7 +9,32 @@ function stripAnsi(text: string): string {
   return text.replace(ANSI_REGEX, "");
 }
 
-function parseAgyUsageOutput(raw: string): QuotaWindow[] {
+function parseResetFromText(text: string, nowMs: number): string | undefined {
+  // Match ISO-8601 timestamp if present (e.g. 2026-12-29T18:00:00Z)
+  const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b/);
+  if (isoMatch) {
+    const parsed = safeIsoFromUnknown(isoMatch[1]);
+    if (parsed) return parsed;
+  }
+
+  // Match relative countdown like "resets in 2d 4h", "resets in 3h 15m", "in 45m"
+  const relMatch = text.match(
+    /(?:resets?\s+in|refresh(?:es)?\s+in)\s+(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:utes?|s)?)?)?/i,
+  );
+  if (relMatch) {
+    const days = Number(relMatch[1] ?? 0);
+    const hours = Number(relMatch[2] ?? 0);
+    const minutes = Number(relMatch[3] ?? 0);
+    const totalMs = ((days * 24 + hours) * 60 + minutes) * 60_000;
+    if (totalMs > 0) {
+      return new Date(nowMs + totalMs).toISOString();
+    }
+  }
+
+  return undefined;
+}
+
+export function parseAgyUsageOutput(raw: string, nowMs = Date.now()): QuotaWindow[] {
   const clean = stripAnsi(raw);
   const windows: QuotaWindow[] = [];
   const lines = clean
@@ -17,7 +42,8 @@ function parseAgyUsageOutput(raw: string): QuotaWindow[] {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     // Match lines containing a percentage and a meaningful label (e.g. "5-hour: 34% used", "Weekly remaining: 68%", "Gemini Pro 72%")
     const pctMatch = line.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
     if (!pctMatch) continue;
@@ -53,12 +79,18 @@ function parseAgyUsageOutput(raw: string): QuotaWindow[] {
 
     if (windows.some((w) => w.id === id)) continue;
 
+    let resetsAt = parseResetFromText(line, nowMs);
+    if (!resetsAt && i + 1 < lines.length && !/\d{1,3}(?:\.\d+)?\s*%/.test(lines[i + 1])) {
+      resetsAt = parseResetFromText(lines[i + 1], nowMs);
+    }
+
     windows.push(
       makePercentWindow({
         id,
         label,
         fullLabel: line.slice(0, 80),
         usedPercent,
+        resetsAt,
         primary: windows.length === 0,
       }),
     );

@@ -1,6 +1,6 @@
 import { PROVIDER_META, type ExtensionPrefs, type ProviderUsage, type QuotaWindow, type UsageSource } from "../types";
 import { findCursorToken } from "../utils/credentials";
-import { decodeJwtPayload, makePercentWindow, safeIsoFromUnknown } from "../utils/format";
+import { decodeJwtPayload, makePercentWindow, parseRetryAfterMs, safeIsoFromUnknown } from "../utils/format";
 import type { FetchResult } from "./claude";
 
 interface CursorUsageSummaryResponse {
@@ -44,7 +44,7 @@ interface CursorRpcUsageResponse {
   };
 }
 
-function parseUsageSummary(data: CursorUsageSummaryResponse, source: UsageSource): ProviderUsage {
+export function parseUsageSummary(data: CursorUsageSummaryResponse, source: UsageSource): ProviderUsage {
   const meta = PROVIDER_META.cursor;
   const plan = data.individualUsage?.plan;
   const resetsAt = safeIsoFromUnknown(data.billingCycleEnd);
@@ -126,7 +126,7 @@ function parseUsageSummary(data: CursorUsageSummaryResponse, source: UsageSource
   };
 }
 
-function parseRpcUsage(data: CursorRpcUsageResponse, source: UsageSource): ProviderUsage {
+export function parseRpcUsage(data: CursorRpcUsageResponse, source: UsageSource): ProviderUsage {
   const meta = PROVIDER_META.cursor;
   const plan = data.planUsage;
   const resetsAt = safeIsoFromUnknown(data.billingCycleEnd);
@@ -183,11 +183,25 @@ function parseRpcUsage(data: CursorRpcUsageResponse, source: UsageSource): Provi
     }
   }
 
+  const metadata: ProviderUsage["metadata"] = [];
+  const spendLimit = data.spendLimitUsage;
+  if (spendLimit && typeof spendLimit.overallSpend === "number" && spendLimit.overallSpend > 0) {
+    metadata.push({
+      label: "On-Demand Spend",
+      value: `$${(spendLimit.overallSpend / 100).toFixed(2)}${
+        typeof spendLimit.overallLimit === "number" && spendLimit.overallLimit > 0
+          ? ` / $${(spendLimit.overallLimit / 100).toFixed(2)}`
+          : ""
+      }`,
+    });
+  }
+
   return {
     ...meta,
     status: windows.length > 0 ? "ok" : "error",
     source,
     windows,
+    metadata: metadata.length > 0 ? metadata : undefined,
     updatedAt: Date.now(),
     message: windows.length === 0 ? "No plan usage returned by Cursor RPC." : undefined,
   };
@@ -241,7 +255,7 @@ export async function fetchCursorUsage(prefs: ExtensionPrefs): Promise<FetchResu
 
       if (rpcRes.status === 429) {
         return {
-          backoffMs: 15 * 60_000,
+          backoffMs: parseRetryAfterMs(rpcRes.headers.get("retry-after")),
           usage: {
             ...meta,
             status: "error",
@@ -287,7 +301,7 @@ export async function fetchCursorUsage(prefs: ExtensionPrefs): Promise<FetchResu
 
     if (res.status === 429) {
       return {
-        backoffMs: 15 * 60_000,
+        backoffMs: parseRetryAfterMs(res.headers.get("retry-after")),
         usage: {
           ...meta,
           status: "error",

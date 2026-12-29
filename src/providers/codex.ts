@@ -1,6 +1,6 @@
 import { PROVIDER_META, type ExtensionPrefs, type ProviderUsage, type QuotaWindow, type UsageSource } from "../types";
 import { findCodexCredentials } from "../utils/credentials";
-import { makePercentWindow, safeIsoFromUnknown } from "../utils/format";
+import { makePercentWindow, parseRetryAfterMs, safeIsoFromUnknown } from "../utils/format";
 import type { FetchResult } from "./claude";
 
 interface CodexWindowPayload {
@@ -80,8 +80,7 @@ export async function fetchCodexUsage(prefs: ExtensionPrefs): Promise<FetchResul
     });
 
     if (res.status === 429) {
-      const retryAfter = Number(res.headers.get("retry-after"));
-      const backoffMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 15 * 60_000;
+      const backoffMs = parseRetryAfterMs(res.headers.get("retry-after"));
       return {
         backoffMs,
         usage: {
@@ -131,6 +130,10 @@ export async function fetchCodexUsage(prefs: ExtensionPrefs): Promise<FetchResul
           fullLabel: `Primary Window (${short})`,
           usedPercent: primary.used_percent,
           resetsAt: resolveResetIso(primary),
+          windowDurationMs:
+            typeof primary.limit_window_seconds === "number" && primary.limit_window_seconds > 0
+              ? primary.limit_window_seconds * 1000
+              : undefined,
           primary: true,
         }),
       );
@@ -146,6 +149,10 @@ export async function fetchCodexUsage(prefs: ExtensionPrefs): Promise<FetchResul
           fullLabel: `Secondary Window (${short})`,
           usedPercent: secondary.used_percent,
           resetsAt: resolveResetIso(secondary),
+          windowDurationMs:
+            typeof secondary.limit_window_seconds === "number" && secondary.limit_window_seconds > 0
+              ? secondary.limit_window_seconds * 1000
+              : undefined,
         }),
       );
     }

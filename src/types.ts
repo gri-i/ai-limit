@@ -25,6 +25,8 @@ export interface QuotaWindow {
   unit?: "usd" | "requests" | "credits";
   /** ISO-8601 timestamp or Unix ms when this window resets. */
   resetsAt?: string;
+  /** Total duration of the quota window in milliseconds (used for pace calculations). */
+  windowDurationMs?: number;
   /** Whether this window should be prioritized in compact widgets. */
   primary?: boolean;
 }

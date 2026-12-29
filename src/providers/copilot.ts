@@ -1,6 +1,6 @@
 import { PROVIDER_META, type ExtensionPrefs, type ProviderUsage, type QuotaWindow, type UsageSource } from "../types";
 import { findGitHubToken } from "../utils/credentials";
-import { makePercentWindow, safeIsoFromUnknown } from "../utils/format";
+import { makePercentWindow, parseRetryAfterMs, safeIsoFromUnknown } from "../utils/format";
 import type { FetchResult } from "./claude";
 
 interface CopilotSnapshot {
@@ -91,7 +91,7 @@ export async function fetchCopilotUsage(prefs: ExtensionPrefs): Promise<FetchRes
 
     if (res.status === 429) {
       return {
-        backoffMs: 15 * 60_000,
+        backoffMs: parseRetryAfterMs(res.headers.get("retry-after")),
         usage: {
           ...meta,
           status: "error",

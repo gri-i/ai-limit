@@ -136,19 +136,31 @@ function prefsForAccount(prefs: ExtensionPrefs, account: Account): ExtensionPref
   }
 }
 
-/** Hash of everything the account is read with; a change invalidates its cache. */
-function credentialFingerprint(prefs: ExtensionPrefs): string {
-  const parts = [
-    prefs.claudeToken,
-    prefs.codexToken,
-    prefs.codexAccountId,
-    prefs.cursorToken,
-    prefs.githubToken,
-    prefs.openrouterApiKey,
-    String(prefs.enableAgyCli !== false),
-  ];
+/** Hash of the credentials for a single provider; a change invalidates only that account's cache. */
+export function credentialFingerprint(id: ProviderId, prefs: ExtensionPrefs): string {
+  let parts: Array<string | undefined>;
+  switch (id) {
+    case "claude":
+      parts = [prefs.claudeToken];
+      break;
+    case "codex":
+      parts = [prefs.codexToken, prefs.codexAccountId];
+      break;
+    case "cursor":
+      parts = [prefs.cursorToken];
+      break;
+    case "copilot":
+      parts = [prefs.githubToken];
+      break;
+    case "antigravity":
+      parts = [String(prefs.enableAgyCli !== false)];
+      break;
+    case "openrouter":
+      parts = [prefs.openrouterApiKey];
+      break;
+  }
   return createHash("sha256")
-    .update(parts.map((p) => p?.trim() ?? "").join("\u0000"))
+    .update([id, ...parts.map((p) => p?.trim() ?? "")].join("\u0000"))
     .digest("hex");
 }
 
@@ -187,7 +199,7 @@ async function fetchTargetUsage(
     };
   }
 
-  await syncCredentialFingerprint(key, credentialFingerprint(prefs));
+  await syncCredentialFingerprint(key, credentialFingerprint(id, prefs));
   const cached = await getCachedProvider(key);
   const now = Date.now();
 
@@ -246,9 +258,10 @@ async function fetchTargetUsage(
 
 export async function fetchAllProviders(
   prefs: ExtensionPrefs,
-  options?: { forceRefresh?: boolean; forWidget?: boolean },
+  options?: { forceRefresh?: boolean; refreshKeys?: string[]; forWidget?: boolean },
 ): Promise<ProviderUsage[]> {
-  const forceRefresh = options?.forceRefresh === true;
+  const forceRefreshAll = options?.forceRefresh === true;
+  const refreshSet = options?.refreshKeys ? new Set(options.refreshKeys) : undefined;
   const ttlMs = getCacheTtlMs(prefs);
   const [overrides, accounts, widgetAccounts] = await Promise.all([
     getManualOverrides(),
@@ -266,7 +279,11 @@ export async function fetchAllProviders(
         }
       }
 
-      const usages = await Promise.all(targets.map((t) => fetchOneTarget(t, overrides[t.key], forceRefresh, ttlMs)));
+      const usages = await Promise.all(
+        targets.map((t) =>
+          fetchOneTarget(t, overrides[t.key], forceRefreshAll || Boolean(refreshSet?.has(t.key)), ttlMs),
+        ),
+      );
 
       // Once accounts are added, hide the default row while nothing is signed in locally
       const hasAccounts = usages.length > 1;

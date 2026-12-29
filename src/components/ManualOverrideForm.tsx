@@ -1,4 +1,4 @@
-import { Action, ActionPanel, Form, Icon, Toast, showToast, useNavigation } from "@raycast/api";
+import { Action, ActionPanel, Alert, Form, Icon, Toast, confirmAlert, showToast, useNavigation } from "@raycast/api";
 import { useState } from "react";
 import { PROVIDER_META, type ManualOverride, type ProviderId } from "../types";
 import { deleteManualOverride, saveManualOverride } from "../utils/cache";
@@ -10,6 +10,12 @@ interface ManualOverrideFormProps {
   accountLabel?: string;
   existing?: ManualOverride;
   onSaved: () => void | Promise<void>;
+}
+
+function parseIsoDate(iso?: string): Date | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return Number.isFinite(d.getTime()) ? d : null;
 }
 
 export function ManualOverrideForm({
@@ -28,12 +34,14 @@ export function ManualOverrideForm({
   const [primaryUsed, setPrimaryUsed] = useState(
     existing?.primaryUsedPercent !== undefined ? String(existing.primaryUsedPercent) : "",
   );
-  const [primaryResetsAt, setPrimaryResetsAt] = useState(existing?.primaryResetsAt ?? "");
+  const [primaryResetsAt, setPrimaryResetsAt] = useState<Date | null>(() => parseIsoDate(existing?.primaryResetsAt));
   const [secondaryLabel, setSecondaryLabel] = useState(existing?.secondaryLabel ?? "7d");
   const [secondaryUsed, setSecondaryUsed] = useState(
     existing?.secondaryUsedPercent !== undefined ? String(existing.secondaryUsedPercent) : "",
   );
-  const [secondaryResetsAt, setSecondaryResetsAt] = useState(existing?.secondaryResetsAt ?? "");
+  const [secondaryResetsAt, setSecondaryResetsAt] = useState<Date | null>(() =>
+    parseIsoDate(existing?.secondaryResetsAt),
+  );
   const [balanceUsd, setBalanceUsd] = useState(existing?.balanceUsd !== undefined ? String(existing.balanceUsd) : "");
   const [note, setNote] = useState(existing?.note ?? "");
 
@@ -65,10 +73,10 @@ export function ManualOverrideForm({
         plan: plan.trim() || undefined,
         primaryLabel: primaryLabel.trim() || undefined,
         primaryUsedPercent: isOpenRouter ? undefined : parsePct(primaryUsed),
-        primaryResetsAt: primaryResetsAt.trim() || undefined,
+        primaryResetsAt: primaryResetsAt ? primaryResetsAt.toISOString() : undefined,
         secondaryLabel: secondaryLabel.trim() || undefined,
         secondaryUsedPercent: isOpenRouter ? undefined : parsePct(secondaryUsed),
-        secondaryResetsAt: secondaryResetsAt.trim() || undefined,
+        secondaryResetsAt: secondaryResetsAt ? secondaryResetsAt.toISOString() : undefined,
         balanceUsd: isOpenRouter ? parseUsd(balanceUsd) : undefined,
         note: note.trim() || undefined,
         updatedAt: Date.now(),
@@ -95,6 +103,13 @@ export function ManualOverrideForm({
   }
 
   async function handleClear() {
+    const displayName = accountLabel ? `${meta.name} — ${accountLabel}` : meta.name;
+    const confirmed = await confirmAlert({
+      title: `Clear manual limit for ${displayName}?`,
+      message: "The manual quota values you entered will be deleted and automatic polling will resume.",
+      primaryAction: { title: "Clear Manual Limit", style: Alert.ActionStyle.Destructive },
+    });
+    if (!confirmed) return;
     await deleteManualOverride(accountKey);
     await showToast({ style: Toast.Style.Success, title: `Cleared manual override for ${meta.shortName}` });
     await onSaved();
@@ -144,10 +159,10 @@ export function ManualOverrideForm({
             value={primaryUsed}
             onChange={setPrimaryUsed}
           />
-          <Form.TextField
+          <Form.DatePicker
             id="primaryResetsAt"
             title="Primary Resets At"
-            placeholder="Optional ISO date (e.g. 2026-12-27T00:00:00Z)"
+            type={Form.DatePicker.Type.DateTime}
             value={primaryResetsAt}
             onChange={setPrimaryResetsAt}
           />
@@ -166,10 +181,10 @@ export function ManualOverrideForm({
             value={secondaryUsed}
             onChange={setSecondaryUsed}
           />
-          <Form.TextField
+          <Form.DatePicker
             id="secondaryResetsAt"
             title="Secondary Resets At"
-            placeholder="Optional ISO date"
+            type={Form.DatePicker.Type.DateTime}
             value={secondaryResetsAt}
             onChange={setSecondaryResetsAt}
           />

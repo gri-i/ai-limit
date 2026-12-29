@@ -45,9 +45,15 @@ export async function runCli(
   }
 }
 
-export async function findClaudeToken(): Promise<string | undefined> {
+export interface ClaudeCredentials {
+  accessToken: string;
+  subscriptionType?: string;
+  rateLimitTier?: string;
+}
+
+export async function findClaudeCredentials(): Promise<ClaudeCredentials | undefined> {
   const envToken = process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
-  if (envToken) return envToken;
+  if (envToken) return { accessToken: envToken };
 
   // Credentials file written by Claude Code
   const credPaths = [
@@ -57,14 +63,24 @@ export async function findClaudeToken(): Promise<string | undefined> {
 
   for (const credPath of credPaths) {
     const data = readJsonFile(credPath);
-    const token =
+    const accessToken =
       getNestedString(data, ["claudeAiOauth", "accessToken"]) ??
       getNestedString(data, ["oauth", "accessToken"]) ??
       getNestedString(data, ["accessToken"]);
-    if (token) return token;
+    if (accessToken) {
+      return {
+        accessToken,
+        subscriptionType: getNestedString(data, ["claudeAiOauth", "subscriptionType"]),
+        rateLimitTier: getNestedString(data, ["claudeAiOauth", "rateLimitTier"]),
+      };
+    }
   }
 
   return undefined;
+}
+
+export async function findClaudeToken(): Promise<string | undefined> {
+  return (await findClaudeCredentials())?.accessToken;
 }
 
 export interface CodexCredentials {

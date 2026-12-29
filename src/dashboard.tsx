@@ -34,6 +34,7 @@ import {
   setWidgetAccount,
 } from "./utils/cache";
 import {
+  computeQuotaPace,
   formatCountdown,
   formatCurrency,
   formatPercent,
@@ -45,7 +46,49 @@ import {
   getQuotaColor,
   getShortDisplayName,
   getUsageKey,
+  type QuotaPace,
 } from "./utils/format";
+
+type FilterMode = "all" | "connected" | "low" | "issues";
+
+function paceColor(status: QuotaPace["status"]): Color {
+  switch (status) {
+    case "depleted":
+      return Color.Red;
+    case "fast":
+      return Color.Orange;
+    case "on-pace":
+      return Color.Blue;
+    case "comfortable":
+      return Color.Green;
+  }
+}
+
+function isLowQuota(provider: ProviderUsage): boolean {
+  const primary = provider.windows[0];
+  if (!primary) return false;
+  if (primary.unit === "usd" && primary.remaining !== undefined && primary.limit === undefined) {
+    return primary.remaining <= 5;
+  }
+  const remainingPct =
+    primary.remainingPercent ??
+    (primary.usedPercent !== undefined ? 100 - primary.usedPercent : undefined) ??
+    (primary.remaining !== undefined && primary.limit ? (primary.remaining / primary.limit) * 100 : undefined);
+  return remainingPct !== undefined && remainingPct <= 35;
+}
+
+function matchesFilter(provider: ProviderUsage, filter: FilterMode): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "connected":
+      return provider.status !== "unconfigured";
+    case "low":
+      return isLowQuota(provider);
+    case "issues":
+      return provider.status === "error" || provider.status === "stale";
+  }
+}
 
 function sourceLabel(source?: ProviderUsage["source"]): string {
   switch (source) {
@@ -108,6 +151,10 @@ function buildDetailMarkdown(provider: ProviderUsage, showRemaining: boolean): s
       if (countdown) {
         lines.push(`- Resets in: **${countdown}** (${new Date(w.resetsAt!).toLocaleString()})`);
       }
+      const pace = computeQuotaPace(w);
+      if (pace) {
+        lines.push(`- Pace: **${pace.label}** — ${pace.detail}`);
+      }
       lines.push("");
     }
   }
@@ -143,14 +190,20 @@ export default function DashboardCommand() {
   const [overrides, setOverrides] = useState<Record<string, ManualOverride>>({});
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [widgetAccounts, setWidgetAccounts] = useState<Partial<Record<ProviderId, string>>>({});
+  const [filter, setFilter] = useState<FilterMode>("all");
   const [isLoading, setIsLoading] = useState(true);
 
-  const loadData = useCallback(async (forceRefresh: boolean) => {
+  const loadData = useCallback(async (options?: { forceRefresh?: boolean; refreshKey?: string }) => {
+    const forceRefresh = options?.forceRefresh === true;
+    const refreshKey = options?.refreshKey;
     setIsLoading(true);
     try {
       const currentPrefs = getPreferenceValues<ExtensionPrefs>();
       const [data, manualMap, accountList, widgetMap] = await Promise.all([
-        fetchAllProviders(currentPrefs, { forceRefresh }),
+        fetchAllProviders(currentPrefs, {
+          forceRefresh,
+          refreshKeys: refreshKey ? [refreshKey] : undefined,
+        }),
         getManualOverrides(),
         getAccounts(),
         getWidgetAccounts(),
@@ -159,7 +212,21 @@ export default function DashboardCommand() {
       setOverrides(manualMap);
       setAccounts(accountList);
       setWidgetAccounts(widgetMap);
-      if (forceRefresh) {
+      if (refreshKey) {
+        const target = data.find((p) => getUsageKey(p) === refreshKey);
+        if (target && (target.status === "error" || target.status === "stale")) {
+          await showToast({
+            style: Toast.Style.Failure,
+            title: `Refresh failed for ${getShortDisplayName(target)}`,
+            message: target.message,
+          });
+        } else if (target) {
+          await showToast({
+            style: Toast.Style.Success,
+            title: `Refreshed ${getShortDisplayName(target)}`,
+          });
+        }
+      } else if (forceRefresh) {
         const failed = data.filter((p) => p.status === "error" || p.status === "stale");
         const connected = data.filter((p) => p.status !== "unconfigured");
         if (connected.length > 0 && failed.length === connected.length) {
@@ -190,14 +257,27 @@ export default function DashboardCommand() {
   }, []);
 
   useEffect(() => {
-    void loadData(false);
+    void loadData();
   }, [loadData]);
 
+  const filteredProviders = providers.filter((p) => matchesFilter(p, filter));
   const allSummary = providers.map((p) => formatProviderSummary(p, showRemaining)).join("\n");
 
   return (
-    <List isLoading={isLoading} isShowingDetail searchBarPlaceholder="Filter AI subscriptions...">
-      {providers.map((provider) => {
+    <List
+      isLoading={isLoading}
+      isShowingDetail
+      searchBarPlaceholder="Filter AI subscriptions..."
+      searchBarAccessory={
+        <List.Dropdown tooltip="Filter Subscriptions" value={filter} onChange={(val) => setFilter(val as FilterMode)}>
+          <List.Dropdown.Item title="All Subscriptions" value="all" />
+          <List.Dropdown.Item title="Connected Only" value="connected" />
+          <List.Dropdown.Item title="Low Quota (≤ 35%)" value="low" />
+          <List.Dropdown.Item title="Errors & Stale" value="issues" />
+        </List.Dropdown>
+      }
+    >
+      {filteredProviders.map((provider) => {
         const primary = provider.windows[0];
         const secondary = provider.windows[1];
         const usageKey = getUsageKey(provider);
@@ -239,6 +319,7 @@ export default function DashboardCommand() {
         }
 
         const countdown = primary ? formatCountdown(primary.resetsAt) : undefined;
+        const primaryPace = primary ? computeQuotaPace(primary) : undefined;
 
         return (
           <List.Item
@@ -261,6 +342,14 @@ export default function DashboardCommand() {
                     <List.Item.Detail.Metadata.Label title="Source" text={sourceLabel(provider.source)} />
                     {provider.plan ? <List.Item.Detail.Metadata.Label title="Plan" text={provider.plan} /> : null}
                     {countdown ? <List.Item.Detail.Metadata.Label title="Next Reset" text={`in ${countdown}`} /> : null}
+                    {primaryPace ? (
+                      <List.Item.Detail.Metadata.TagList title="Pace">
+                        <List.Item.Detail.Metadata.TagList.Item
+                          text={primaryPace.label}
+                          color={paceColor(primaryPace.status)}
+                        />
+                      </List.Item.Detail.Metadata.TagList>
+                    ) : null}
                     {secondary ? (
                       <List.Item.Detail.Metadata.Label
                         title={secondary.label}
@@ -288,7 +377,16 @@ export default function DashboardCommand() {
                     title="Force Refresh All"
                     icon={Icon.ArrowClockwise}
                     shortcut={Keyboard.Shortcut.Common.Refresh}
-                    onAction={() => void loadData(true)}
+                    onAction={() => void loadData({ forceRefresh: true })}
+                  />
+                  <Action
+                    title={`Refresh ${getShortDisplayName(provider)}`}
+                    icon={Icon.Repeat}
+                    shortcut={{
+                      macOS: { modifiers: ["cmd", "shift"], key: "r" },
+                      Windows: { modifiers: ["ctrl", "shift"], key: "r" },
+                    }}
+                    onAction={() => void loadData({ refreshKey: usageKey })}
                   />
                   <Action.OpenInBrowser title={`Open ${provider.shortName} Usage Page`} url={provider.usageUrl} />
                   {widgetAccounts[provider.id] ? (
@@ -297,7 +395,7 @@ export default function DashboardCommand() {
                       icon={Icon.Eye}
                       onAction={async () => {
                         await setWidgetAccount(provider.id, undefined);
-                        await loadData(false);
+                        await loadData();
                       }}
                     />
                   ) : null}
@@ -311,7 +409,7 @@ export default function DashboardCommand() {
                           style: Toast.Style.Success,
                           title: `Widgets now show ${getDisplayName(provider)}`,
                         });
-                        await loadData(false);
+                        await loadData();
                       }}
                     />
                   ) : null}
@@ -327,21 +425,23 @@ export default function DashboardCommand() {
                     title={`Add ${provider.shortName} Account`}
                     icon={Icon.AddPerson}
                     shortcut={Keyboard.Shortcut.Common.New}
-                    target={<AccountForm providerId={provider.id} onSaved={() => loadData(false)} />}
+                    target={<AccountForm providerId={provider.id} onSaved={() => loadData()} />}
                   />
                   {account ? (
                     <>
                       <Action.Push
                         title="Edit Account"
                         icon={Icon.Person}
-                        target={<AccountForm existing={account} onSaved={() => loadData(true)} />}
+                        target={
+                          <AccountForm existing={account} onSaved={() => loadData({ refreshKey: account.key })} />
+                        }
                       />
                       <Action
                         title="Disable Account"
                         icon={Icon.EyeDisabled}
                         onAction={async () => {
                           await saveAccount({ ...account, enabled: false });
-                          await loadData(false);
+                          await loadData();
                         }}
                       />
                       <Action
@@ -352,7 +452,7 @@ export default function DashboardCommand() {
                           if (!(await confirmRemoveAccount(account, Boolean(overrides[account.key])))) return;
                           await deleteAccount(account.key);
                           await showToast({ style: Toast.Style.Success, title: `Removed ${account.label}` });
-                          await loadData(false);
+                          await loadData();
                         }}
                       />
                     </>
@@ -369,7 +469,7 @@ export default function DashboardCommand() {
                         accountKey={usageKey}
                         accountLabel={provider.accountLabel}
                         existing={overrides[usageKey]}
-                        onSaved={() => loadData(false)}
+                        onSaved={() => loadData()}
                       />
                     }
                   />
@@ -391,7 +491,7 @@ export default function DashboardCommand() {
                           style: Toast.Style.Success,
                           title: `Cleared manual limit for ${provider.shortName}`,
                         });
-                        await loadData(true);
+                        await loadData({ refreshKey: usageKey });
                       }}
                     />
                   ) : null}
@@ -410,7 +510,7 @@ export default function DashboardCommand() {
           />
         );
       })}
-      {accounts.some((a) => a.enabled === false) ? (
+      {filter === "all" && accounts.some((a) => a.enabled === false) ? (
         <List.Section title="Disabled Accounts">
           {accounts
             .filter((a) => a.enabled === false)
@@ -429,13 +529,13 @@ export default function DashboardCommand() {
                       icon={Icon.Eye}
                       onAction={async () => {
                         await saveAccount({ ...a, enabled: true });
-                        await loadData(false);
+                        await loadData();
                       }}
                     />
                     <Action.Push
                       title="Edit Account"
                       icon={Icon.Person}
-                      target={<AccountForm existing={a} onSaved={() => loadData(false)} />}
+                      target={<AccountForm existing={a} onSaved={() => loadData()} />}
                     />
                     <Action
                       title="Remove Account"
@@ -445,7 +545,7 @@ export default function DashboardCommand() {
                         if (!(await confirmRemoveAccount(a, Boolean(overrides[a.key])))) return;
                         await deleteAccount(a.key);
                         await showToast({ style: Toast.Style.Success, title: `Removed ${a.label}` });
-                        await loadData(false);
+                        await loadData();
                       }}
                     />
                   </ActionPanel>

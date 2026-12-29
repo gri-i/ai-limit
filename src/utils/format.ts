@@ -17,6 +17,7 @@ export function makePercentWindow(params: {
   fullLabel: string;
   usedPercent: number;
   resetsAt?: string;
+  windowDurationMs?: number;
   primary?: boolean;
   used?: number;
   limit?: number;
@@ -31,6 +32,7 @@ export function makePercentWindow(params: {
     usedPercent,
     remainingPercent: clampPercent(100 - usedPercent),
     resetsAt: params.resetsAt,
+    windowDurationMs: params.windowDurationMs,
     primary: params.primary,
     used: params.used,
     limit: params.limit,
@@ -49,19 +51,132 @@ export function formatPercent(value: number): string {
   return `${Math.round(clampPercent(value))}%`;
 }
 
-export function formatCountdown(resetsAt?: string): string | undefined {
-  if (!resetsAt) return undefined;
-  const target = new Date(resetsAt).getTime();
-  if (!Number.isFinite(target)) return undefined;
-  const diffMs = target - Date.now();
-  if (diffMs <= 0) return "Resetting soon";
-  const totalMinutes = Math.floor(diffMs / 60_000);
+export function formatDurationMs(diffMs: number): string {
+  const totalMinutes = Math.floor(Math.max(0, diffMs) / 60_000);
   const days = Math.floor(totalMinutes / (60 * 24));
   const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
   const minutes = totalMinutes % 60;
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${Math.max(1, minutes)}m`;
+}
+
+export function formatCountdown(resetsAt?: string, nowMs = Date.now()): string | undefined {
+  if (!resetsAt) return undefined;
+  const target = new Date(resetsAt).getTime();
+  if (!Number.isFinite(target)) return undefined;
+  const diffMs = target - nowMs;
+  if (diffMs <= 0) return "Resetting soon";
+  return formatDurationMs(diffMs);
+}
+
+export interface QuotaPace {
+  status: "depleted" | "fast" | "on-pace" | "comfortable";
+  label: string;
+  detail: string;
+  elapsedPercent: number;
+  usedPercent: number;
+}
+
+export function inferWindowDurationMs(window: QuotaWindow): number | undefined {
+  if (
+    typeof window.windowDurationMs === "number" &&
+    Number.isFinite(window.windowDurationMs) &&
+    window.windowDurationMs > 0
+  ) {
+    return window.windowDurationMs;
+  }
+  const text = `${window.id} ${window.label}`.toLowerCase();
+  if (/\b5h\b|five[- ]?hour/.test(text)) return 5 * 3600_000;
+  if (/\b24h\b|\bdaily\b/.test(text)) return 24 * 3600_000;
+  if (/\b7d\b|\bweekly\b|\bsonnet\b|\bopus\b/.test(text)) return 7 * 24 * 3600_000;
+  if (/\bmonthly\b|\b30d\b|\bpremium\b|\bchat\b|\bcompletions\b|\binline\b/.test(text)) return 30 * 24 * 3600_000;
+  const daysMatch = text.match(/\b(\d+)\s*d\b/);
+  if (daysMatch) {
+    const days = Number(daysMatch[1]);
+    if (Number.isFinite(days) && days > 0 && days <= 366) return days * 24 * 3600_000;
+  }
+  return undefined;
+}
+
+export function computeQuotaPace(window: QuotaWindow, nowMs = Date.now()): QuotaPace | undefined {
+  if (window.usedPercent === undefined || !window.resetsAt) return undefined;
+  const durationMs = inferWindowDurationMs(window);
+  if (!durationMs) return undefined;
+
+  const targetMs = new Date(window.resetsAt).getTime();
+  if (!Number.isFinite(targetMs)) return undefined;
+
+  const remainingMs = targetMs - nowMs;
+  if (remainingMs <= 0 || remainingMs >= durationMs) return undefined;
+
+  const elapsedMs = durationMs - remainingMs;
+  const elapsedPercent = clampPercent((elapsedMs / durationMs) * 100);
+  const usedPercent = clampPercent(window.usedPercent);
+
+  if (usedPercent >= 100) {
+    return {
+      status: "depleted",
+      label: "Limit reached",
+      detail: `100% used (${Math.round(elapsedPercent)}% into window)`,
+      elapsedPercent,
+      usedPercent,
+    };
+  }
+
+  // Avoid noisy pace labels at the very start of a window when little has been used
+  if (elapsedPercent < 3 && usedPercent < 10) return undefined;
+
+  const delta = usedPercent - elapsedPercent;
+  const summary = `${Math.round(usedPercent)}% used in ${Math.round(elapsedPercent)}% of window`;
+
+  if (delta >= 15) {
+    const msToDeplete = usedPercent > 0 ? elapsedMs * ((100 - usedPercent) / usedPercent) : undefined;
+    const eta =
+      msToDeplete !== undefined && msToDeplete > 60_000 && msToDeplete < remainingMs
+        ? ` · ~${formatDurationMs(msToDeplete)} left at current pace`
+        : "";
+    return {
+      status: "fast",
+      label: "Burning fast",
+      detail: `${summary}${eta}`,
+      elapsedPercent,
+      usedPercent,
+    };
+  }
+
+  if (delta <= -15) {
+    return {
+      status: "comfortable",
+      label: "Comfortable",
+      detail: summary,
+      elapsedPercent,
+      usedPercent,
+    };
+  }
+
+  return {
+    status: "on-pace",
+    label: "On pace",
+    detail: summary,
+    elapsedPercent,
+    usedPercent,
+  };
+}
+
+export function parseRetryAfterMs(headerValue: string | null | undefined, defaultMs = 15 * 60_000): number {
+  if (!headerValue) return defaultMs;
+  const trimmed = headerValue.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(seconds * 1000, 60 * 60_000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const diff = dateMs - Date.now();
+    if (diff > 0) return Math.min(diff, 60 * 60_000);
+  }
+  return defaultMs;
 }
 
 export function formatRelativeAge(timestamp?: number): string {

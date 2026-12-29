@@ -6,14 +6,14 @@ See how much of your AI subscriptions you have left, right in Raycast: Root Sear
 
 - **AI Limits Gauges** (widget) — ring dials with the remaining (or used) quota of each subscription.
 - **AI Limits Overview** (widget) — compact list with exact percentages, secondary windows, reset countdowns and OpenRouter credit balance.
-- **AI Subscription Limits** (command) — detailed view with progress bars, exact reset times, data source, manual limits and one-click actions.
+- **AI Subscription Limits** (command) — detailed view with progress bars, pace indicators, exact reset times, filters, data source, manual limits and one-click actions.
 - **Multiple accounts** per provider, with a choice of which account the widgets show.
 
 ## Setup
 
 1. Open Raycast, run **Manage Widgets** and add **AI Limits Gauges** and/or **AI Limits Overview**.
 2. Sign in to the tools you use, or add a token in the extension preferences (see the table below).
-3. Open **AI Subscription Limits** to see details, force-refresh (`Cmd+R` / `Ctrl+R`) or set a manual limit.
+3. Open **AI Subscription Limits** to see details, filter subscriptions, force-refresh all (`Cmd+R` / `Ctrl+R`) or one account (`Cmd+Shift+R` / `Ctrl+Shift+R`), or set a manual limit.
 
 ## Supported providers
 
